@@ -226,6 +226,33 @@ kk_instance_get_proc_addr(const struct vk_instance *instance,
    if (func != NULL)
       return func;
 
+   /* Lenient retry for core-promoted names on low-apiVersion instances.
+    *
+    * CrossOver's win32u creates its host instance with apiVersion 1.0 and
+    * then calls core-1.1 names it never NULL-checks (e.g. its
+    * VK_EXT_map_memory_placed probe calls vkGetPhysicalDeviceProperties2
+    * while using the KHR alias two lines away) — strict per-version lookup
+    * returns NULL there and wine jumps to address 0. MoltenVK resolves
+    * these leniently, which is why the strict behavior only breaks here.
+    * Retry with the version gate lifted; extension gating stays intact. */
+   func = vk_instance_dispatch_table_get_if_supported(
+      &instance->dispatch_table, name, VK_API_VERSION_1_3,
+      &instance->enabled_extensions);
+   if (func != NULL)
+      return func;
+
+   func = vk_physical_device_dispatch_table_get_if_supported(
+      &kk_physical_device_trampolines, name, VK_API_VERSION_1_3,
+      &instance->enabled_extensions);
+   if (func != NULL)
+      return func;
+
+   func = vk_device_dispatch_table_get_if_supported(
+      &kk_device_trampolines, name, VK_API_VERSION_1_3,
+      &instance->enabled_extensions, NULL);
+   if (func != NULL)
+      return func;
+
    return NULL;
 }
 

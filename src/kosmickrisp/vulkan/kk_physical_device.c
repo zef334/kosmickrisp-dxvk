@@ -171,15 +171,16 @@ kk_get_device_extensions(const struct kk_instance *instance,
       .EXT_hdr_metadata = true,
       .EXT_image_2d_view_of_3d = true,
       .EXT_load_store_op_none = true,
-      /* Default OFF: CrossOver's winevulkan (as of wine-11.0 CX) does not know
-       * this extension and its host-extension mapping calls a NULL entry when
-       * it sees it advertised -> vulkan init dies, game shows a black screen.
-       * The driver-side implementation is complete; flip on via env once
-       * CrossOver gains VK_EXT_map_memory_placed support (it kills the eager
-       * wow64 host-import path that exhausts the 32-bit guest address space).
-       */
+      /* Kills CrossOver wow64 winevulkan's eager host-import fallback, which
+       * otherwise carves every mappable allocation out of the 32-bit guest
+       * address space for its whole lifetime (GTA IV exhausted its 4 GiB and
+       * crashed). win32u prefers placed maps when this extension + features
+       * are present. Requires the lenient vkGetInstanceProcAddr fallback in
+       * kk_instance.c: win32u probes this with an unchecked call to core-name
+       * vkGetPhysicalDeviceProperties2 on a 1.0 instance. KK_ENABLE_PLACED_MAPS=0
+       * to disable for debugging. */
       .EXT_map_memory_placed =
-         debug_get_bool_option("KK_ENABLE_PLACED_MAPS", false),
+         debug_get_bool_option("KK_ENABLE_PLACED_MAPS", true),
       .EXT_memory_budget = true,
       .EXT_multi_draw = true,
       .EXT_mutable_descriptor_type = true,

@@ -170,6 +170,7 @@ kk_get_device_extensions(const struct kk_instance *instance,
       .EXT_hdr_metadata = true,
       .EXT_image_2d_view_of_3d = true,
       .EXT_load_store_op_none = true,
+      .EXT_map_memory_placed = true,
       .EXT_memory_budget = true,
       .EXT_multi_draw = true,
       .EXT_mutable_descriptor_type = true,
@@ -431,6 +432,17 @@ kk_get_device_features(
       /* EXT_image_2d_view_of_3d */
       .image2DViewOf3D = true,
       .sampler2DViewOf3D = true,
+
+      /* VK_EXT_map_memory_placed
+       *
+       * Required by wow64 winevulkan: without placed maps it falls back to
+       * VK_EXT_external_memory_host and eagerly imports every mappable
+       * allocation into the 32-bit guest address space for the allocation's
+       * whole lifetime, which exhausts the guest's 4 GiB address space.
+       */
+      .memoryMapPlaced = true,
+      .memoryMapRangePlaced = false,
+      .memoryUnmapReserve = true,
 
       /* VK_EXT_multi_draw */
       .multiDraw = true,

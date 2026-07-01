@@ -15,11 +15,16 @@
 
 #include "vulkan/vulkan_metal.h"
 
+#include "util/os_misc.h"
 #include "util/u_atomic.h"
 #include "util/u_memory.h"
 
 #include <inttypes.h>
 #include <sys/mman.h>
+
+#include <mach/mach_init.h>
+#include <mach/mach_vm.h>
+#include <mach/vm_map.h>
 
 /* Supports mtlheap only */
 const VkExternalMemoryProperties kk_mtlheap_mem_props = {
@@ -210,6 +215,31 @@ kk_MapMemory2KHR(VkDevice device, const VkMemoryMapInfoKHR *pMemoryMapInfo,
    const VkDeviceSize size = vk_device_memory_range(
       &mem->vk, pMemoryMapInfo->offset, pMemoryMapInfo->size);
 
+   /* VK_EXT_map_memory_placed. wow64 winevulkan needs placed maps: without
+    * them it falls back to VK_EXT_external_memory_host and eagerly imports
+    * every mappable allocation into the 32-bit guest address space for the
+    * allocation's whole lifetime, exhausting the guest's 4 GiB of address
+    * space. */
+   void *placed_addr = NULL;
+   if (pMemoryMapInfo->flags & VK_MEMORY_MAP_PLACED_BIT_EXT) {
+      const VkMemoryMapPlacedInfoEXT *placed_info = vk_find_struct_const(
+         pMemoryMapInfo->pNext, MEMORY_MAP_PLACED_INFO_EXT);
+
+      /* VUID-VkMemoryMapInfo-flags-09570 requires a placed info struct with
+       * a non-NULL, minPlacedMemoryMapAlignment-aligned pPlacedAddress */
+      assert(placed_info != NULL);
+      placed_addr = placed_info->pPlacedAddress;
+      assert(placed_addr != NULL);
+
+      /* Since we do not support memoryMapRangePlaced, placed maps must cover
+       * the whole allocation (VUID-VkMemoryMapInfo-flags-09573 requires
+       * offset zero, VUID-VkMemoryMapInfo-flags-09574 requires size
+       * VK_WHOLE_SIZE or the full allocation size). */
+      assert(offset == 0);
+      assert(pMemoryMapInfo->size == VK_WHOLE_SIZE ||
+             pMemoryMapInfo->size == mem->vk.size);
+   }
+
    /* From the Vulkan spec version 1.0.32 docs for MapMemory:
     *
     *  * If size is not equal to VK_WHOLE_SIZE, size must be greater than 0
@@ -235,8 +265,51 @@ kk_MapMemory2KHR(VkDevice device, const VkMemoryMapInfoKHR *pMemoryMapInfo,
                        "Memory object already mapped.");
    }
 
-   // TODO_KOSMICKRISP Use mmap here to so we can support VK_EXT_map_memory_placed
-   mem->map = mem->bo->cpu;
+   if (placed_addr != NULL) {
+      /* Only host-visible memory (storageModeShared, so MTLBuffer.contents
+       * is available) can be mapped at all, let alone placed. */
+      if (mem->bo->cpu == NULL) {
+         return vk_errorf(dev, VK_ERROR_MEMORY_MAP_FAILED,
+                          "Placed map requested on memory without a CPU "
+                          "mapping.");
+      }
+
+      uint64_t page_size = 4096;
+      os_get_page_size(&page_size);
+
+      /* MTLBuffer.contents is page-aligned host memory, so we can remap it
+       * at page granularity. Do not silently corrupt neighbors if that ever
+       * stops holding. */
+      assert(((uintptr_t)mem->bo->cpu & (page_size - 1)) == 0);
+      /* VUID-VkMemoryMapPlacedInfoEXT-pPlacedAddress-09577 */
+      assert(((uintptr_t)placed_addr & (page_size - 1)) == 0);
+
+      /* Alias the MTLBuffer's pages at the caller-requested address. The
+       * whole allocation is remapped (memoryMapRangePlaced is false),
+       * rounded up to host page size. copy=FALSE shares the physical pages,
+       * so CPU writes through the placed address are the same shared-storage
+       * bytes the GPU sees. */
+      const mach_vm_size_t placed_size_B = align64(mem->vk.size, page_size);
+      mach_vm_address_t target_addr = (mach_vm_address_t)(uintptr_t)placed_addr;
+      vm_prot_t cur_prot, max_prot;
+      kern_return_t ret = mach_vm_remap(
+         mach_task_self(), &target_addr, placed_size_B, 0 /* mask */,
+         VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE, mach_task_self(),
+         (mach_vm_address_t)(uintptr_t)mem->bo->cpu, FALSE /* copy */,
+         &cur_prot, &max_prot, VM_INHERIT_DEFAULT);
+      if (ret != KERN_SUCCESS) {
+         return vk_errorf(dev, VK_ERROR_MEMORY_MAP_FAILED,
+                          "mach_vm_remap to placed address %p failed: %d",
+                          placed_addr, (int)ret);
+      }
+      assert(target_addr == (mach_vm_address_t)(uintptr_t)placed_addr);
+
+      mem->map = placed_addr;
+      mem->map_placed = true;
+      mem->map_placed_size_B = placed_size_B;
+   } else {
+      mem->map = mem->bo->cpu;
+   }
 
    *ppData = mem->map + offset;
 
@@ -247,13 +320,38 @@ VKAPI_ATTR VkResult VKAPI_CALL
 kk_UnmapMemory2KHR(VkDevice device,
                    const VkMemoryUnmapInfoKHR *pMemoryUnmapInfo)
 {
+   VK_FROM_HANDLE(kk_device, dev, device);
    VK_FROM_HANDLE(kk_device_memory, mem, pMemoryUnmapInfo->memory);
 
    if (mem == NULL)
       return VK_SUCCESS;
 
-   // TODO_KOSMICKRISP Use unmap here to so we can support
-   // VK_EXT_map_memory_placed
+   if (mem->map_placed) {
+      mach_vm_address_t addr = (mach_vm_address_t)(uintptr_t)mem->map;
+
+      if (pMemoryUnmapInfo->flags & VK_MEMORY_UNMAP_RESERVE_BIT_EXT) {
+         /* Replace the placed mapping with an inaccessible anonymous
+          * reservation so the caller keeps ownership of the address range
+          * (winevulkan always unmaps with the reserve bit and expects to be
+          * able to place a new mapping there later). */
+         kern_return_t ret = mach_vm_map(
+            mach_task_self(), &addr, mem->map_placed_size_B, 0 /* mask */,
+            VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE, MEMORY_OBJECT_NULL,
+            0 /* offset */, FALSE /* copy */, VM_PROT_NONE, VM_PROT_NONE,
+            VM_INHERIT_DEFAULT);
+         if (ret != KERN_SUCCESS) {
+            return vk_errorf(dev, VK_ERROR_MEMORY_MAP_FAILED,
+                             "mach_vm_map over placed mapping %p failed: %d",
+                             mem->map, (int)ret);
+         }
+      } else {
+         mach_vm_deallocate(mach_task_self(), addr, mem->map_placed_size_B);
+      }
+
+      mem->map_placed = false;
+      mem->map_placed_size_B = 0;
+   }
+
    mem->map = NULL;
 
    return VK_SUCCESS;

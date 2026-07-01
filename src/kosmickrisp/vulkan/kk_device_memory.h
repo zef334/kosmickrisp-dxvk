@@ -20,6 +20,12 @@ struct kk_device_memory {
    struct vk_device_memory vk;
    struct kk_bo *bo;
    void *map;
+
+   /* VK_EXT_map_memory_placed: when the current mapping was placed at a
+    * caller-provided address with mach_vm_remap, we must tear it down with
+    * mach VM calls on unmap instead of just dropping the pointer. */
+   bool map_placed;
+   uint64_t map_placed_size_B;
 };
 
 VK_DEFINE_NONDISP_HANDLE_CASTS(kk_device_memory, vk.base, VkDeviceMemory,

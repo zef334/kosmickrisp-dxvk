@@ -18,6 +18,7 @@
 
 #include "util/disk_cache.h"
 #include "util/mesa-blake3.h"
+#include "util/u_debug.h"
 #include "git_sha1.h"
 
 #include "vulkan/wsi/wsi_common.h"
@@ -170,7 +171,15 @@ kk_get_device_extensions(const struct kk_instance *instance,
       .EXT_hdr_metadata = true,
       .EXT_image_2d_view_of_3d = true,
       .EXT_load_store_op_none = true,
-      .EXT_map_memory_placed = true,
+      /* Default OFF: CrossOver's winevulkan (as of wine-11.0 CX) does not know
+       * this extension and its host-extension mapping calls a NULL entry when
+       * it sees it advertised -> vulkan init dies, game shows a black screen.
+       * The driver-side implementation is complete; flip on via env once
+       * CrossOver gains VK_EXT_map_memory_placed support (it kills the eager
+       * wow64 host-import path that exhausts the 32-bit guest address space).
+       */
+      .EXT_map_memory_placed =
+         debug_get_bool_option("KK_ENABLE_PLACED_MAPS", false),
       .EXT_memory_budget = true,
       .EXT_multi_draw = true,
       .EXT_mutable_descriptor_type = true,
@@ -435,14 +444,16 @@ kk_get_device_features(
 
       /* VK_EXT_map_memory_placed
        *
-       * Required by wow64 winevulkan: without placed maps it falls back to
+       * Wanted by wow64 winevulkan: without placed maps it falls back to
        * VK_EXT_external_memory_host and eagerly imports every mappable
        * allocation into the 32-bit guest address space for the allocation's
        * whole lifetime, which exhausts the guest's 4 GiB address space.
+       * Follows the extension gate (env KK_ENABLE_PLACED_MAPS, default off
+       * until CrossOver's winevulkan knows the extension).
        */
-      .memoryMapPlaced = true,
+      .memoryMapPlaced = supported_extensions->EXT_map_memory_placed,
       .memoryMapRangePlaced = false,
-      .memoryUnmapReserve = true,
+      .memoryUnmapReserve = supported_extensions->EXT_map_memory_placed,
 
       /* VK_EXT_multi_draw */
       .multiDraw = true,

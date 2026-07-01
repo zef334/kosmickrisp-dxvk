@@ -109,8 +109,11 @@ kk_AllocateMemory(VkDevice device, const VkMemoryAllocateInfo *pAllocateInfo,
    const VkImportMemoryHostPointerInfoEXT *host_info = vk_find_struct_const(
       pAllocateInfo->pNext, IMPORT_MEMORY_HOST_POINTER_INFO_EXT);
 
-   // TODO_KOSMICKRISP Do the actual memory allocation with alignment requirements
-   uint32_t alignment = (1ULL << 12);
+   // TODO_KOSMICKRISP Do the actual memory allocation with alignment
+   // requirements. For now, align to the host page size instead of a
+   // hardcoded 4096 so we match the actual mapping granularity.
+   uint64_t alignment = 4096;
+   os_get_page_size(&alignment);
 
    const uint64_t aligned_size =
       align64(pAllocateInfo->allocationSize, alignment);

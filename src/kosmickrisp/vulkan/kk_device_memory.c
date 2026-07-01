@@ -84,17 +84,15 @@ kk_GetMemoryHostPointerPropertiesEXT(
    default:
       return vk_error(dev, VK_ERROR_INVALID_EXTERNAL_HANDLE);
    }
-   /* Host-imported memory is backed by a no-copy MTLBuffer, never a real
-    * MTLHeap, so it can only satisfy HOST_VISIBLE memory types. Offering the
-    * device-local-only type here would let imports land in the one type that
-    * exists specifically to keep heap-requiring resources out of them. */
-   uint32_t host_visible_types = 0;
-   for (uint32_t i = 0; i < pdev->mem_type_count; i++) {
-      if (pdev->mem_types[i].propertyFlags &
-          VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)
-         host_visible_types |= BITFIELD_BIT(i);
-   }
-   pMemoryHostPointerProperties->memoryTypeBits = host_visible_types;
+   /* Imported host memory is backed by a no-copy MTLBuffer (no MTLHeAP), so
+    * strictly only HOST_VISIBLE types make sense here. But CrossOver's wow64
+    * winevulkan host-imports allocations regardless of their memory type and
+    * treats a type excluded from this mask as an allocation failure, so
+    * restricting the mask hangs the guest at swapchain setup. Keep all types
+    * advertised — heap-requiring resources are already kept out of imported
+    * memory by the image-side memoryTypeBits exclusion. */
+   pMemoryHostPointerProperties->memoryTypeBits =
+      BITFIELD_MASK(pdev->mem_type_count);
 
    return VK_SUCCESS;
 }

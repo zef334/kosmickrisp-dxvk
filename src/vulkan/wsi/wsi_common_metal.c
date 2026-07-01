@@ -873,7 +873,9 @@ wsi_metal_create_mem(const struct wsi_swapchain *chain,
       .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
       .pNext = &image_mem_dedicated_info,
       .allocationSize = requirements.size,
-      .memoryTypeIndex = requirements.memoryTypeBits,
+      /* memoryTypeBits is a mask of supported types, not an index. Pick the
+       * lowest supported type index (the field expects an index, not a mask). */
+      .memoryTypeIndex = ffs(requirements.memoryTypeBits) - 1,
    };
 
    return wsi->AllocateMemory(chain->device, &image_mem_info,

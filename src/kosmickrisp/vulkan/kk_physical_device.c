@@ -163,6 +163,7 @@ kk_get_device_extensions(const struct kk_instance *instance,
       .EXT_custom_resolve = true,
       .EXT_debug_marker = true,
       .EXT_depth_clip_control = true,
+      .EXT_depth_clip_enable = true,
       .EXT_extended_dynamic_state3 = true,
       .EXT_external_memory_metal = true,
       .EXT_external_memory_host = true,
@@ -209,8 +210,14 @@ kk_get_device_features(
       .depthClamp = true,
       .drawIndirectFirstInstance = true,
       .dualSrcBlend = true,
+      /* Metal supports wireframe via MTLTriangleFillModeLines. */
+      .fillModeNonSolid = true,
       .fragmentStoresAndAtomics = true,
       .fullDrawIndexUint32 = true,
+      /* Metal has no geometry shaders. D3D9 never uses them; advertised so DXVK
+       * (which requires the feature for its shared device) accepts the adapter.
+       * GS pipelines are never created on the d3d9 path. */
+      .geometryShader = true,
       .imageCubeArray = true,
       .independentBlend = true,
       .inheritedQueries = true,
@@ -410,6 +417,9 @@ kk_get_device_features(
 
       /* VK_EXT_depth_clip_control */
       .depthClipControl = true,
+
+      /* VK_EXT_depth_clip_enable */
+      .depthClipEnable = true,
 
       /* VK_EXT_extended_dynamic_state3 */
       .extendedDynamicState3DepthClampEnable = true,
@@ -1080,6 +1090,17 @@ kk_enumerate_physical_devices(struct vk_instance *_instance)
       .used = kk_get_sysmem_heap_used,
    };
 
+   /* Device-local-only type for optimal/tiled images. KK can only create a
+    * tiled Metal texture from a real MTLHeap, which it allocates for normal
+    * (non-imported) memory. This type has no HOST_VISIBLE bit, so Wine's
+    * winevulkan will not host-import it (it only imports mappable memory) —
+    * keeping optimal images out of host-imported memory, which has no heap. */
+   pdev->mem_types[pdev->mem_type_count++] = (VkMemoryType){
+      .propertyFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+      .heapIndex = sysmem_heap_idx,
+   };
+
+   /* Host-visible type for mappable buffers and linear images (buffer-backed). */
    pdev->mem_types[pdev->mem_type_count++] = (VkMemoryType){
       .propertyFlags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
                        VK_MEMORY_PROPERTY_HOST_COHERENT_BIT |

@@ -1,0 +1,25 @@
+# Cross file: build x86_64 macOS binaries on an arm64 host (for Rosetta wine).
+# Build-machine tools (mesa_clc, glslang, etc.) still compile native arm64;
+# only the target driver dylib is emitted as x86_64.
+[binaries]
+c       = ['clang', '-arch', 'x86_64']
+cpp     = ['clang++', '-arch', 'x86_64']
+objc    = ['clang', '-arch', 'x86_64']
+objcpp  = ['clang++', '-arch', 'x86_64']
+ar      = 'ar'
+strip   = 'strip'
+pkg-config = 'pkg-config'
+
+[built-in options]
+c_args   = ['-arch', 'x86_64']
+cpp_args = ['-arch', 'x86_64']
+objc_args = ['-arch', 'x86_64']
+objcpp_args = ['-arch', 'x86_64']
+c_link_args   = ['-arch', 'x86_64']
+cpp_link_args = ['-arch', 'x86_64']
+
+[host_machine]
+system     = 'darwin'
+cpu_family = 'x86_64'
+cpu        = 'x86_64'
+endian     = 'little'

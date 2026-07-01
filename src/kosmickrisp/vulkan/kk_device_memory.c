@@ -129,8 +129,10 @@ kk_AllocateMemory(VkDevice device, const VkMemoryAllocateInfo *pAllocateInfo,
          mem->bo->size_B = mtl_heap_get_size(mem->bo->mtl_handle);
          kk_device_add_heap_to_residency_set(dev, mem->bo->mtl_handle);
       } else if (import_host) {
-         /* We can't create a heap from a host pointer. The imported memory will
-          * only be usable for buffers */
+         /* The imported host pointer becomes a no-copy buffer. Optimal images
+          * are kept out of host-visible memory types (see image memory
+          * requirements), so this memory only backs buffers and linear images,
+          * which do not need a heap. */
          mem->bo->map = mtl_new_buffer_with_bytes_no_copy(
             dev->mtl_handle, host_info->pHostPointer, mem->vk.size);
          mem->bo->size_B = mtl_buffer_get_length(mem->bo->map);

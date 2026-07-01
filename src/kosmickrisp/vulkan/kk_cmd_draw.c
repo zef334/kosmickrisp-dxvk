@@ -246,8 +246,11 @@ kk_CmdBeginRendering(VkCommandBuffer commandBuffer,
    bool no_framebuffer =
       framebuffer_extent.width == 0u && framebuffer_extent.height == 0u;
    if (no_framebuffer) {
-      framebuffer_extent.width = render->area.extent.width;
-      framebuffer_extent.height = render->area.extent.height;
+      /* Targetless rasterization: Metal requires nonzero renderTarget
+       * dimensions. DXVK can begin a pass with no attachments and a degenerate
+       * (0x0) render area, so clamp to at least 1x1 to keep Metal happy. */
+      framebuffer_extent.width = MAX2(render->area.extent.width, 1u);
+      framebuffer_extent.height = MAX2(render->area.extent.height, 1u);
       mtl_render_pass_descriptor_set_render_target_width(
          pass_descriptor, framebuffer_extent.width);
       mtl_render_pass_descriptor_set_render_target_height(
@@ -1222,10 +1225,12 @@ kk_flush_dynamic_state(struct kk_cmd_buffer *cmd)
          mtl_set_depth_bias(enc, 0.0f, 0.0f, 0.0f);
    }
 
-   if (IS_DIRTY(RS_DEPTH_CLAMP_ENABLE)) {
-      enum mtl_depth_clip_mode mode = dyn->rs.depth_clamp_enable
-                                         ? MTL_DEPTH_CLIP_MODE_CLAMP
-                                         : MTL_DEPTH_CLIP_MODE_CLIP;
+   if (IS_DIRTY(RS_DEPTH_CLAMP_ENABLE) || IS_DIRTY(RS_DEPTH_CLIP_ENABLE)) {
+      /* Metal has a single knob (MTLDepthClipMode). Clamp when depth clamp is
+       * requested or when depth clipping is disabled (VK_EXT_depth_clip_enable). */
+      bool clamp = dyn->rs.depth_clamp_enable || !dyn->rs.depth_clip_enable;
+      enum mtl_depth_clip_mode mode = clamp ? MTL_DEPTH_CLIP_MODE_CLAMP
+                                            : MTL_DEPTH_CLIP_MODE_CLIP;
       mtl_set_depth_clip_mode(enc, mode);
    }
 

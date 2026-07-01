@@ -79,8 +79,17 @@ kk_GetMemoryHostPointerPropertiesEXT(
    default:
       return vk_error(dev, VK_ERROR_INVALID_EXTERNAL_HANDLE);
    }
-   pMemoryHostPointerProperties->memoryTypeBits =
-      BITFIELD_MASK(pdev->mem_type_count);
+   /* Host-imported memory is backed by a no-copy MTLBuffer, never a real
+    * MTLHeap, so it can only satisfy HOST_VISIBLE memory types. Offering the
+    * device-local-only type here would let imports land in the one type that
+    * exists specifically to keep heap-requiring resources out of them. */
+   uint32_t host_visible_types = 0;
+   for (uint32_t i = 0; i < pdev->mem_type_count; i++) {
+      if (pdev->mem_types[i].propertyFlags &
+          VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)
+         host_visible_types |= BITFIELD_BIT(i);
+   }
+   pMemoryHostPointerProperties->memoryTypeBits = host_visible_types;
 
    return VK_SUCCESS;
 }
@@ -112,8 +121,6 @@ kk_AllocateMemory(VkDevice device, const VkMemoryAllocateInfo *pAllocateInfo,
    bool import_host = host_info && host_info->handleType;
 
    if (import_metal || import_host) {
-      assert(metal_info->handleType ==
-             VK_EXTERNAL_MEMORY_HANDLE_TYPE_MTLHEAP_BIT_EXT);
       mem->bo = CALLOC_STRUCT(kk_bo);
       if (!mem->bo) {
          result = vk_errorf(&dev->vk.base, VK_ERROR_OUT_OF_DEVICE_MEMORY, "%m");
@@ -123,6 +130,8 @@ kk_AllocateMemory(VkDevice device, const VkMemoryAllocateInfo *pAllocateInfo,
       if (import_metal) {
          /* We only support heaps since that's the backing for all our memory
           * and simplifies implementation */
+         assert(metal_info->handleType ==
+                VK_EXTERNAL_MEMORY_HANDLE_TYPE_MTLHEAP_BIT_EXT);
          mem->bo->mtl_handle = mtl_retain(metal_info->handle);
          mem->bo->map =
             mtl_new_buffer_with_length(mem->bo->mtl_handle, mem->vk.size, 0u);
@@ -137,6 +146,18 @@ kk_AllocateMemory(VkDevice device, const VkMemoryAllocateInfo *pAllocateInfo,
             dev->mtl_handle, host_info->pHostPointer, mem->vk.size);
          mem->bo->size_B = mtl_buffer_get_length(mem->bo->map);
          kk_device_add_buffer_to_residency_set(dev, mem->bo->map);
+      }
+
+      /* Metal rejects imports that violate its constraints (no-copy buffers
+       * need page-aligned pointer and page-multiple length) by returning nil.
+       * Fail the allocation instead of propagating a nil buffer into every
+       * later gpu-address/contents query. */
+      if (mem->bo->map == NULL) {
+         FREE(mem->bo);
+         mem->bo = NULL;
+         result = vk_errorf(&dev->vk.base, VK_ERROR_INVALID_EXTERNAL_HANDLE,
+                            "failed to import external memory into Metal");
+         goto fail_alloc;
       }
 
       mem->bo->gpu = mtl_buffer_get_gpu_address(mem->bo->map);
